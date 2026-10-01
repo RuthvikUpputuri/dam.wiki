@@ -1,89 +1,161 @@
-# Delete Semantics
+# Get Semantics
 
-`delete` removes a discovered Docker Compose stack. Its default is intentionally conservative: containers and project networks are removed, while project volumes and images are retained.
+This document explains exactly how DAM's `get` command works. Designed primarily for scripting, automation, and deep inspection, `get` is unique because it strips away all visual formatting (like the standard DAM header) to return raw, scriptable data—unless you ask for the comprehensive `info` table.
+
+---
+
+## Overview
+
+The `get` command allows you to extract precise, granular information about your applications down to the individual container level. It interacts directly with `docker inspect` and `docker ps` to pull exact data points without you needing to remember complex `docker format` strings.
+
+---
 
 ## Syntax
 
 ```bash
-<cmd> delete <app-selection> [-y|--yes] [with <modes...>]
+dkr get <app-selection> <resource>
 ```
 
-Valid modes after `with` are `vol`, `img`, `net`, `buildx`, and `all`.
+You can target apps broadly, or drill down into a specific service using the colon syntax (`:`):
 
 ```bash
-dkr delete paperless
-dkr delete paperless with vol
-dkr delete paperless with img
-dkr delete paperless with vol img
-dkr delete all -y with all
-dkr delete all except traefik -y with buildx
+dkr get <app> <resource>             # Returns data for ALL services in the app
+dkr get <app>:<service> <resource>   # Returns data for ONLY the specified service
+dkr get <app1> <app2> <resource>     # Returns data for multiple apps at once
+dkr get all <resource>               # Returns data for ALL services across ALL apps
+dkr get all except <app> <resource>  # Returns data for ALL apps except specified ones
 ```
 
-Place `-y` or `--yes` before `with`. Once DAM has read `with`, every following argument is interpreted as a cleanup mode, so `delete all with vol -y` is rejected as an unknown cleanup argument.
+---
 
-## App Selection and Confirmation
+## The `info` Resource (Deep Dive)
 
-`delete` accepts one or more app directory names, `all`, or `all except app1 app2`. Names in `EXCLUDE_DIRS` are never operated on. A requested app that is missing or has multiple matching directories is counted as a failure; DAM continues with the other selected apps and reports a summary.
-
-`delete all`, including `delete all except ...`, requires confirmation. DAM lists the selected apps and requires the exact response `yes`; `y` alone cancels the operation. `-y` or `--yes` skips that confirmation. If standard input is not a terminal, `delete all` fails unless the flag is present.
-
-There is no additional interactive confirmation for the `with` modes. Treat them as explicit consent to remove the selected project's data or images.
-
-## Per-App Compose Commands
-
-DAM enters the app directory, detects a supported Compose file, then uses `docker compose` when available or falls back to `docker-compose`. The base command is always:
+The `info` resource is a special case. Instead of returning raw scriptable text, it generates three comprehensive human-readable tables detailing every aspect of the requested apps.
 
 ```bash
-docker compose down --remove-orphans
+dkr get <app> info
 ```
 
-`--remove-orphans` removes containers from services no longer defined by the current Compose file. DAM then displays `docker compose ps`; status-display failure is ignored after a successful `down`.
+**What it does:**
+1. Collects all containers associated with the target apps.
+2. Generates **Table 1: Application Level Details** (APP | PATH | COMPOSE FILE | OVERALL STATE).
+3. Generates **Table 2: Container Level Details** (APP | SERVICE | CONTAINER | IMAGE | STATE | HEALTH | PORTS).
+4. Generates **Table 3: Docker Resources** (APP | CONTAINER ID | IMAGE ID | NETWORKS | VOLUMES | MOUNTPOINTS).
 
-| `with` mode | Additional Compose arguments | Effect |
-| :-- | :-- | :-- |
-| none | none | Removes project containers and networks; preserves volumes and images |
-| `vol` | `-v` | Removes named and anonymous volumes associated with the project |
-| `img` | `--rmi all` | Removes service images for the project |
-| `vol img` | `-v --rmi all` | Removes project volumes and service images |
-| `all` | `-v --rmi all` | Same project-scoped effect as `vol img` |
-| `net` | none | Accepted, but adds no flag because `compose down` already removes project networks |
-| `buildx` | none | Adds no Compose flag; it affects post-action host cleanup only |
+*Note: For the volumes in Table 3, it formats them as `Source=Destination` (for bind mounts) and `Name=Destination` (for docker volumes) for absolute clarity.*
 
-`with all` does not mean `cleanup all`. It removes the selected project's volumes and images through Compose; it does not request host-wide network, volume, or full-image pruning.
+---
 
-## Data and Scope
+## Raw Resources (For Scripting)
 
-Default deletion removes all containers in the project, including stopped containers, and the project networks that Compose owns. It does not delete the application directory, Compose file, bind-mounted host data, external networks, named volumes by default, or downloaded images by default.
+For all other resources, DAM drops the formatting, suppresses the standard startup header, and returns exactly what you asked for.
 
-`with vol` is project-scoped because Compose receives `-v`. It is materially different from [cleanup.md](cleanup.md)'s `cleanup vol`, which can prune unused volumes across the Docker host. Bind-mounted paths are host files and are not removed by either `docker compose down -v` or DAM.
+> **CRITICAL LIMITATION:** You can only ask for **one** raw resource type at a time (e.g. `dkr get n8n cid`). You cannot combine them (e.g. `dkr get n8n cid iid`). If you need multiple fields simultaneously, use the `info` resource instead.
 
-## Post-Delete Cleanup
+| Resource Argument | Accepted Aliases | What It Returns |
+| :------- | :------ | :-------------- |
+| `cid` | `container-id` | The container ID. |
+| `iid` | `image-id` | The Image ID (specifically, the first 12 characters of the `sha256:` digest). |
+| `vol` | `volume`, `volumes` | Volume names (for managed volumes) or source paths (for bind mounts). |
+| `mnt` | `mount`, `mountpoint`, `mountpoints` | The destination paths *inside* the container. |
+| `net` | `network`, `networks` | The names of the Docker networks the container is attached to. |
+| `port` | `ports` | Published port mappings (e.g., `0.0.0.0:80->80/tcp`). |
+| `state` | `status` | The current container state (e.g., `running`, `exited`). |
+| `health` | (none) | The health check status extracted from the docker status (e.g., `healthy`, `unhealthy`). Returns empty if no healthcheck is defined. |
 
-After DAM has processed every selected app and printed the summary, it always runs dangling-image cleanup across the host:
+### The `full` Modifier
+
+By default, Docker and DAM artificially truncate the Container ID and Image ID to the first 12 characters to make them human-readable. If you are writing strict automation scripts and need the complete 64-character SHA-256 string, simply insert the word `full` before the resource name.
+*(Note: The `full` modifier has no effect on the `info` tables, only on raw scriptable output).*
 
 ```bash
-docker image prune -f
+dkr get n8n:redis full cid   # Returns the 64-character container ID
+dkr get n8n:redis full iid   # Returns the 64-character image ID
 ```
 
-If `with buildx` was selected, DAM additionally performs its build-cache cleanup. The global cache cleanup happens after processing, even when one or more selected apps failed.
+### Output Prefixing Behavior
 
-For safety, DAM filters `vol`, `net`, `img`, and `all` out of this post-delete cleanup. Consequently, `delete app with vol` never becomes a global `docker volume prune`, and `delete app with img` never becomes a global `docker image prune -a`.
+To make the output scriptable but still legible when dealing with multiple containers, DAM intelligently formats the raw output based on how specific your target was:
 
-## Examples
+**1. Targeting an Entire App (Implicit Services)**
+If you ask for a resource of an app with multiple services (e.g., `dkr get n8n cid`), DAM will prefix the output with the service name so you know which ID belongs to which container:
+```text
+redis: 123456789abc
+n8n: abcdef123456
+```
 
+**2. Targeting a Specific Service (Explicit Service)**
+If you specifically target a single service using the colon syntax (e.g., `dkr get n8n:redis cid`), DAM assumes you are piping this into another script. It drops the prefix entirely and returns **just the value**:
+```text
+123456789abc
+```
+
+---
+
+## Scripting Examples
+
+Because `get` suppresses the header when returning raw data, you can pipe it directly into other bash commands.
+
+**1. Restarting a specific container manually:**
 ```bash
-# Remove a stack but retain its database volume for a later restore.
-dkr delete vaultwarden
-
-# Fully remove one disposable test stack, including its Compose volumes and images.
-dkr delete demo with all
-
-# Remove all targetable stacks non-interactively, retaining project data.
-dkr delete all -y
-
-# Remove stacks and clear unused build cache afterwards.
-dkr delete all except traefik -y with buildx
+docker restart $(dkr get n8n:redis cid)
 ```
 
-Use [Safety & Security](safety.md) before deleting data-bearing applications.
+**2. Finding out exactly where a specific service is storing its data:**
+```bash
+dkr get my-app:database vol
+```
 
+**3. Inspecting the image of a specific service:**
+```bash
+docker inspect $(dkr get traefik:traefik iid)
+```
+
+**4. Seeing the health status of an entire app stack:**
+```bash
+dkr get n8n health
+```
+*(Output might look like: `redis: healthy`, `n8n: starting`)*
+
+**5. Getting all network attachments for every app except your VPN:**
+```bash
+dkr get all except vpn net
+```
+
+---
+
+## Flexible Sentence Structure
+
+Because of how DAM's argument parser is written, it extracts the resource arguments (`net`, `cid`, `info`, `full`, etc.) the exact moment it sees them, regardless of where they are in the sentence. 
+
+This means **the order of the words is incredibly flexible**. You can write your commands in whatever way feels like the most legible, natural English sentence to you.
+
+### Bare Skeleton Structures
+
+The only rule for ordering is that the core command (`dkr get` or `<cmd> get` or `get` if custom command name is set to `none`) must come first. Because DAM dynamically plucks the `<resource>` out of the sentence the moment it sees it, the `<resource>` (and the `full` modifier) can literally be dropped anywhere—even right in the middle of other group words!
+
+**Single/Multiple Apps:**
+- `dkr get <resource> <app1> <app2>`
+- `dkr get <app1> <resource> <app2>`
+- `dkr get <app1> <app2> <resource>`
+
+**All Apps:**
+- `dkr get <resource> all`
+- `dkr get all <resource>`
+
+**All Except Specific Apps:**
+- `dkr get <resource> all except <app>`
+- `dkr get all <resource> except <app>`
+- `dkr get all except <app> <resource>`
+
+### Examples
+
+This flexibility applies to *all* resources, including the `info` table. For example, all of these lines execute the exact same logic:
+- `dkr get all except vpn net`
+- `dkr get all net except vpn`
+- `dkr get net all except vpn`
+
+And the exact same rule applies when requesting the deep-dive `info` tables too:
+- `dkr get info homarr traefik`
+- `dkr get homarr info traefik`
+- `dkr get homarr traefik info`
