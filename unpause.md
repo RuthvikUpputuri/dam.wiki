@@ -28,7 +28,7 @@ DAM locates the application directory using its discovery engine (`find_app_dir`
 ### Step 2: Unpause Containers (1/2)
 DAM changes into the application directory and runs:
 ```bash
-docker compose unpause
+docker compose [-f <file>...] unpause
 ```
 - If the app's containers are currently paused, Docker resumes their processes via cgroups freezing logic.
 - If the app's containers are already running (not paused), Docker gracefully handles it by doing nothing and returning success.
@@ -40,6 +40,10 @@ Immediately after unpausing, DAM verifies the new state by running:
 docker compose ps
 ```
 This gives you immediate visual confirmation that the `STATUS` column has shifted from `Paused` back to `Up`.
+
+### Explicit Compose Files
+
+Append `using <file1> <file2>...` to select Compose files explicitly. If none of the requested files resolve for an app, `unpause` logs an informational message and falls back to that app's default Compose file. If one or more resolve, DAM uses only the resolved files and warns about any misses.
 
 ---
 

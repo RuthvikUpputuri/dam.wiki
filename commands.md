@@ -7,17 +7,17 @@ This page is the command map for DAM. It describes the parsing and dispatch beha
 DAM can be called in three ways:
 
 ```bash
-# Custom-prefix installation.
-dkr update n8n
+# Custom-prefix command installation('dkr' is default command name).
+dkr update <app-name>
 
 # Direct script invocation.
-./dam.sh update n8n
+./dam.sh update <app-name>
 
 # Raw-command installation, where the symlink name supplies the action.
-update n8n
+update <app-name>
 ```
 
-When the script is invoked through a symlink named after a supported action, it prepends that action internally. For example, `frec n8n` is parsed as `force-recreate n8n`.
+When the script is invoked through a symlink named after a supported action, it prepends that action internally. For example, `frec <app-name>` is parsed as `force-recreate <app-name>`.
 
 Most operational commands require all of the following before DAM processes apps:
 
@@ -30,14 +30,14 @@ DAM prefers `docker compose` and falls back to `docker-compose`. It manages one 
 
 ## Application Selection
 
-The standard selector is used by `start`, `stop`, `restart`, `recreate`, `force-recreate`, `delete`, `pause`, `unpause`, `update`, `status`, `logs`, `debug`, `list`, and `get`.
+The standard selector is used by `start`, `stop`, `kill`, `restart`, `recreate`, `force-recreate`, `delete`, `pause`, `unpause`, `update`, `status`, `logs`, `debug`, `list`, and `get`.
 
 | Pattern | Meaning |
 | :-- | :-- |
-| `<cmd> <action> app1` | One app directory |
-| `<cmd> <action> app1 app2` | Multiple app directories, processed sequentially |
-| `<cmd> <action> all` | Every discovered app eligible for that action |
-| `<cmd> <action> all except app1 app2` | All eligible apps other than the named apps |
+| `<cmd> <action> app1 [using files...]` | One app directory |
+| `<cmd> <action> app1 app2 [using files...]` | Multiple app directories, processed sequentially |
+| `<cmd> <action> all [using files...]` | Every discovered app eligible for that action |
+| `<cmd> <action> all except app1 app2 [using files...]` | All eligible apps other than the named apps |
 
 App names are exact directory basenames and cannot contain whitespace. DAM searches `SEARCH_DIRS` to `MAX_SEARCH_DEPTH` (default `5`), skips configured `EXCLUDE_DIRS`, and recognizes an app when it contains a standard Compose filename or, for update discovery, an `update*.sh` file. A name resolving to multiple directories is an error.
 
@@ -51,6 +51,7 @@ Every non-`get` lifecycle command prints a per-app section and a final summary o
 | :-- | :-- | :-- |
 | `start` | `up -d` | Creates containers when needed; it is not Compose's `start` subcommand. |
 | `stop` | `stop` | Stops project containers without removing them. |
+| `kill` | `kill` | Force stops project containers immediately (SIGKILL) without removing them. |
 | `restart` | `restart` | Restarts existing containers in place. |
 | `recreate` | `down --remove-orphans`, then `up -d` | Gracefully replaces the whole stack. |
 | `force-recreate`, `frec` | `down --remove-orphans -t 0`, then `up -d --force-recreate` | Replaces the whole stack with zero shutdown timeout. |
@@ -59,16 +60,46 @@ Every non-`get` lifecycle command prints a per-app section and a final summary o
 | `delete` | `down --remove-orphans` plus optional flags | Removes a project and then runs safe dangling-image cleanup. |
 | `update` | Pull, build, optionally recreate | Uses a custom `update*.sh` when found and permitted; otherwise preserves stopped state. |
 
-Each Compose action executes inside the resolved application directory. DAM recognizes `compose.yaml`, `compose.yml`, `docker-compose.yaml`, and `docker-compose.yml`, in that order. It prints `docker compose ps` after the action as an informational status display.
+### Default Compose Files
 
-Read the dedicated pages for [start](start.md), [stop](stop.md), [restart](restart.md), [recreate](recreate.md), [force-recreate](force-recreate.md), [pause](pause.md), [unpause](unpause.md), [delete](delete.md), and [update](update.md).
+Each Compose action executes inside the resolved application directory. Without the `using` modifier, DAM uses Docker Compose's default primary-file behavior, which searches in this strict priority order:
+
+1. `compose.yaml`
+2. `compose.yml`
+3. `docker-compose.yaml`
+4. `docker-compose.yml`
+
+You can explicitly override this default behavior by appending `using <file1> <file2>...` to the command.
+
+### The `using` Modifier
+
+The `using` modifier explicitly merges provided files in order by dynamically appending `-f <file1> -f <file2>...` flags to the underlying `docker compose` command. 
+
+DAM employs an intelligent shorthand resolution algorithm for every file requested via `using`. For each `<file>`, DAM searches the app directory, stopping at the first match it finds. The precedence order is:
+
+1. **Exact match**: `<file>`
+2. **With `.yaml` extension**:
+   - `<file>.yaml`
+   - `compose.<file>.yaml`
+   - `docker-compose.<file>.yaml`
+3. **With `.yml` extension**:
+   - `<file>.yml`
+   - `compose.<file>.yml`
+   - `docker-compose.<file>.yml`
+
+> [!NOTE]
+> Because the bare filename without a prefix takes precedence for a given extension, if an app has both `<name>.yml` and `compose.<name>.yml` and you specify `using <name>`, **`<name>.yml` will be selected**. To target the prefixed file, you must be explicit (e.g., `using compose.<name>`).
+
+If **at least one** custom file is matched using this logic, DAM strictly uses the found files and emits a warning for any requested file that was not found for that app. If **none** of the requested custom files can be resolved in an app, `stop`, `kill`, `recreate`, `force-recreate`, and `delete` report an error rather than falling back to the default Compose file. Other actions retain the default-file fallback. At the very end of the run, DAM outputs a global summary listing any file shorthands that were not matched in *any* processed app, as well as a list of specific apps that were missing partially matched files.
+
+Read the dedicated pages for [start](start.md), [stop](stop.md), [kill](kill.md), [restart](restart.md), [recreate](recreate.md), [force-recreate](force-recreate.md), [pause](pause.md), [unpause](unpause.md), [delete](delete.md), and [update](update.md).
 
 ## Information and Output Actions
 
 | Action | Purpose | Important behavior |
 | :-- | :-- | :-- |
 | `status` | Multi-project container state and one-shot resource usage | Uses Compose project labels with `docker ps -a`, then `docker stats --no-stream`. |
-| `list` | Application inventory or selected-app details | No arguments perform a fast global inventory scan; `list all` is a targeted query and omits excluded apps. |
+| `list` | Application inventory or selected-app details | No arguments perform a fast global inventory scan (columns: APP, PROJECT, LOCATION, COMPOSE, STATUS); `list all` is a targeted query and omits excluded apps (columns: APP, PROJECT, PATH, COMPOSE FILE, OVERALL STATE). |
 | `get` | Scriptable container metadata | Requires one resource such as `cid`, `iid`, `vol`, `mnt`, `net`, `port`, `state`, `health`, or `info`. Supports `app:service` and `full` IDs. |
 | `logs` | Project-wide Compose logs | Translates human-friendly keywords such as `last 100`, `live`, `since 30m`, and `time`. Live logs are blocked for `all`. |
 | `debug` | Placeholder | Prints a TODO per resolvable app; no diagnostics run yet. |
@@ -95,7 +126,7 @@ The following commands require `sudo` because they modify `/etc` or `/usr/local/
 
 | Command | Behavior |
 | :-- | :-- |
-| `install` | Runs the interactive setup and creates the core and command symlinks. |
+| `install` | Runs the interactive setup, installs the core executable (copying a temporary source or linking a persistent one), and creates command symlinks. |
 | `install refresh` | Rebuilds managed command symlinks non-interactively from the existing configuration. |
 | `config` | Reruns the configuration wizard and updates command symlinks. |
 | `self-update` | Downloads the HTTPS `UPDATE_URL`, validates basic script syntax and optional checksum, replaces the installed binary, then refreshes links. |

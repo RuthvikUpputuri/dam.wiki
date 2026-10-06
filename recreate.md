@@ -20,7 +20,7 @@ When the `recreate` command is executed for an app, DAM follows a consistent, th
 
 ```bash
 # Executed from within the app's directory
-docker compose down --remove-orphans
+docker compose [-f <file>...] down --remove-orphans
 ```
 
 DAM brings down the entire project cleanly.
@@ -32,7 +32,7 @@ DAM brings down the entire project cleanly.
 ### Step 2: Recreate Containers (2/3)
 
 ```bash
-docker compose up -d
+docker compose [-f <file>...] up -d
 ```
 
 Immediately after teardown, DAM brings the stack back up in detached mode. 
@@ -46,6 +46,10 @@ docker compose ps
 ```
 
 DAM prints the current status of the app's services to confirm that the fresh containers are running successfully.
+
+### Explicit Compose Files
+
+Append `using <file1> <file2>...` to select Compose files explicitly. If none of the requested files resolve for an app, `recreate` fails that app instead of tearing down and rebuilding the stack described by its default Compose file. If one or more resolve, DAM uses only the resolved files and warns about any misses.
 
 ---
 
@@ -82,14 +86,14 @@ DAM prints the current status of the app's services to confirm that the fresh co
 
 ```bash
 # Clean recreate a single app
-dkr recreate n8n
+dkr recreate <app-name>
 
 # Recreate multiple specific apps
-dkr recreate n8n langflow traefik
+dkr recreate <app-name> <app-name-2> <app3>
 
 # Recreate all available apps
 dkr recreate all
 
-# Recreate all apps except the reverse proxy and portainer
-dkr recreate all except traefik portainer
+# Recreate all apps except specific apps
+dkr recreate all except <app3> <app4>
 ```

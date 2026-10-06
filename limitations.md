@@ -8,37 +8,25 @@ This document honestly describes the architectural limitations, edge cases, and 
 
 ### One Compose Project Per Directory
 
-DAM fundamentally assumes **one Compose project per directory**. It does not support:
+DAM fundamentally manages **one core Compose project per directory**.
 
-- Selecting specific Compose files within a directory (e.g., `docker-compose.prod.yml` vs `docker-compose.dev.yml`)
-- Custom override file combinations via the `-f` flag (e.g., `docker compose -f base.yml -f custom.yml up`)
+By default, DAM executes `docker compose` without explicit `-f` flags, so standard override files (like `docker-compose.override.yml` or `compose.override.yaml`) **are** automatically detected and merged by Docker Compose itself.
 
-**Note on Override Files**: Because DAM natively executes `docker compose` without explicit `-f` flags, standard override files (like `docker-compose.override.yml` or `compose.override.yaml`) **are** automatically detected and merged by Docker Compose itself.
+If a directory contains multiple *primary* Compose files and you don't use the `using` modifier, Docker Compose natively processes only the first one it finds. See [Default Compose Files in commands.md](commands.md#default-compose-files) for the exact priority order.
 
-If a directory contains multiple *primary* Compose files, Docker Compose natively processes only the first one it finds in this priority order:
-1. `compose.yaml`
-2. `compose.yml`
-3. `docker-compose.yaml`
-4. `docker-compose.yml`
-
-The other primary files are ignored (though their respective `.override.yml` files will be merged into the selected primary file).
+The other primary files are ignored unless explicitly specified with the `using` modifier.
 
 ### Directory-Based Naming
 
-App names are derived from directory basenames. This means:
+By default, app names are derived strictly from directory basenames. This means:
 
 - **No two apps can share the same directory name** across different search roots
 - Directory names must not contain spaces
-- The user cannot assign custom names to apps
 - Renaming a directory effectively changes the app's identity
 
-### `name:` Override in Compose Files
+### Project Name Overrides
 
-If a Compose file sets `name: custom-project-name`, the Compose project name will differ from the directory name. This can cause:
-
-- `status` and `get` commands may not find the app's containers (they filter by directory name)
-- `list` may show "inactive" status for running apps
-- Containers will have labels with the custom name, not the directory name
+If you explicitly override the project name (using `COMPOSE_PROJECT_NAME` in a `.env` file or `name:` in your compose file), DAM will seamlessly respect this override. The folder name is the primary app name; a custom project name is also accepted as an alias when it does not collide with another folder name. `list` shows the folder name in APP and the custom name in PROJECT; `status`, `get` and the container state use the effective project name to find containers.
 
 ### Compose-Only Orchestration
 
@@ -50,6 +38,8 @@ DAM is designed exclusively for standalone Docker Compose. It does not work with
 ### Search Depth Limit
 
 Discovery uses `find -maxdepth "${MAX_SEARCH_DEPTH}"` (which defaults to 5). Apps nested deeper than this setting below a search root will not be found. This depth limit can be increased in the configuration file. The `maxdepth` only applies to the depth below the search roots defined in `SEARCH_DIRS`.
+
+Every qualifying directory within that depth is independently discovered. For example, `beta/old/compose.yaml` makes `old` an app even when it is only an archive below `beta`. If a directory should not be used as an app, add its basename to `EXCLUDE_DIRS` in `/etc/docker-app-manager.conf` to prevent discovery.
 
 ### Remote Docker Hosts
 
@@ -75,13 +65,6 @@ DAM does not manage `.env` files or environment variable interpolation. These ar
 
 Docker Compose's `include:` directive (for splitting large Compose files) is handled natively by Docker Compose, not by DAM. DAM only detects the presence of the main Compose file - it does not parse or validate its contents.
 
-### Multi-File Compose Configurations
-
-DAM does not support `-f` flag usage for specifying multiple Compose files:
-```bash
-# DAM cannot do this:
-docker compose -f docker-compose.yml -f docker-compose.override.yml up -d
-```
 
 ### Compose Watch / Develop
 
@@ -108,7 +91,7 @@ The `debug` command is a placeholder that outputs "[TODO] Debug feature is comin
 ### `get` Command Limitations
 
 **1. Single Resource Fetching**
-You can only query exactly **one** raw resource type per command. Trying to chain them (like `dkr get n8n cid vol`) will explicitly fail. If you need multiple metrics, you must either run the command twice or use the `info` table.
+You can only query exactly **one** raw resource type per command. Trying to chain them (like `dkr get <app-name> cid vol`) will explicitly fail. If you need multiple metrics, you must either run the command twice or use the `info` table.
 
 **2. Resource Output Format**
 The `get` command's output format differs based on whether a specific service is targeted:
@@ -123,12 +106,15 @@ This inconsistency may complicate scripting if you're not expecting it.
 The `status` command matches containers using Docker labels (`com.docker.compose.project`). This means:
 
 - Apps that have never been started will show no containers
-- Apps started outside of DAM (e.g., via `docker compose up` directly in the directory) will be matched if the project name equals the directory name
-- Apps with `name:` overrides in their Compose files may not be matched correctly
+- Apps started outside of DAM (e.g., via `docker compose up` directly in the directory) will be matched normally (DAM seamlessly supports project name overrides if you used them).
 
 ### `list` Inventory Without Docker
 
 If Docker is available, `list` enriches the output with container status. If Docker is not running, the `list` command still works for inventory but shows "inactive" for all apps.
+
+### `list` and Custom Compose Files
+
+The `list` command strictly outputs the *primary* Compose file detected during discovery (e.g., `compose.yaml`). Appending `using <file1>...` to a `list` command will not change the "COMPOSE FILE" column in the output.
 
 ---
 
@@ -222,6 +208,13 @@ If `UPDATE_SHA256` is not set (the default), self-update performs only basic val
 
 3. **`get_app_compose_file` with update-only apps**: If a directory has no Compose file but has an `update*.sh` script, `get_app_compose_file()` returns the basename of the update script. This is used in the `list` output where it may appear confusing (showing a `.sh` file in the "COMPOSE" column).
 
-4. **App name matching is case-sensitive**: `dkr start N8n` will not match a directory named `n8n`.
+4. **App Name Casing and Collisions**: DAM uses a hybrid approach to find your apps. It looks for an **exact case match** first, and if that fails, it falls back to **case-insensitive matching**. This affects directories with similar names (e.g., you have both `n8n` and `N8n` folders):
+   - **Docker's rule**: Docker Compose strictly lowercases all project names. If you have an `n8n` folder and an `N8n` folder, Docker Compose thinks they are the *exact same project* (`n8n`). If you try to run both, Docker will destroy one stack to deploy the other!
+   - **The solution**: You *can* have both folders, but you **must** set a custom project name for one of them (e.g., adding `name: n8n-prod` inside the `N8n` folder's compose file).
+   - **How DAM handles it**: Because DAM checks exact matches first, if you type `dkr start N8n`, DAM instantly finds the `N8n` folder (where you set the custom name). If you type `dkr start n8n`, DAM finds the `n8n` folder. If you make a typo and type `dkr start n8N`, exact match fails, so DAM tries case-insensitive matching. Since it matches *both* folders, DAM safely reports an ambiguity error rather than guessing which one you meant. On the other hand, if you only have one folder `n8n` and type `dkr start N8N`, the case-insensitive fallback finds exactly one match and safely starts it!
 
 5. **Concurrent DAM invocations**: Running multiple DAM instances simultaneously for the same apps could cause conflicts. There is no locking mechanism.
+
+6. **The `using` modifier file priority**: A bare file like `<name>.yml` will take precedence over a prefixed file like `compose.<name>.yml` when using a shorthand like `using <name>`. See [The `using` Modifier in commands.md](commands.md#the-using-modifier) for the exact resolution priority order.
+
+7. **The `using` modifier with partial matches**: If you provide multiple files (e.g., `using base prod`) and an app only has `base.yml` but not `prod.yml`, DAM will strictly run with just `base.yml` and print a warning that `prod` was not found for that specific app. If none of the requested files are found, only `stop`, `recreate`, `force-recreate`, and `delete` fail rather than falling back to the default Compose file; other actions keep the fallback. At the very end of the run, DAM prints a global summary explicitly listing which specific apps were missing the file.

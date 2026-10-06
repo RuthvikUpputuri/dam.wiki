@@ -18,7 +18,7 @@ When the `restart` command is executed for an app, DAM follows a consistent, two
 
 ```bash
 # Executed from within the app's directory
-docker compose restart
+docker compose [-f <file>...] restart
 ```
 
 DAM changes the working directory to the app's directory and issues the standard compose restart command.
@@ -35,6 +35,10 @@ docker compose ps
 ```
 
 After the restart operation completes, DAM prints the current status of the app's services to confirm that all containers have successfully started back up.
+
+### Explicit Compose Files
+
+Append `using <file1> <file2>...` to select Compose files explicitly. If none of the requested files resolve for an app, `restart` logs an informational message and falls back to that app's default Compose file. If one or more resolve, DAM uses only the resolved files and warns about any misses.
 
 ---
 
@@ -64,14 +68,14 @@ After the restart operation completes, DAM prints the current status of the app'
 
 ```bash
 # Restart a single app
-dkr restart n8n
+dkr restart <app-name>
 
 # Restart multiple specific apps
-dkr restart n8n langflow traefik
+dkr restart <app-name> <app-name-2> <app3>
 
 # Restart all available apps
 dkr restart all
 
-# Restart all apps except the reverse proxy and portainer
-dkr restart all except traefik portainer
+# Restart all apps except specific apps
+dkr restart all except <app3> <app4>
 ```
